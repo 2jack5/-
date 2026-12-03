@@ -38,8 +38,10 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
         result.stage_thumbs.update({"color": pp.color, "gray": pp.gray, "clahe": pp.clahe})
 
         # ---- 定位 ----
+        masks: dict = {}
         try:
-            cands = locator.locate(pp.clahe, pp.gray, cfg)
+            cands = locator.locate(pp.clahe, pp.gray, cfg, masks_out=masks)
+            result.stage_thumbs.update(masks)  # 颜色/边缘掩码中间图（§5.2 数据展示）
         except Exception as e:  # 定位阶段整体失败
             traceback.print_exc()
             result.status, result.message = Status.UNKNOWN_ERROR, f"定位阶段异常: {e}"
@@ -52,6 +54,9 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
             (c.score, tuple(int(v / pp.scale) for v in c.box)) for c in cands
         ]
         best = cands[0]
+        # 坐标换算回原图（缩放图坐标 / scale）——定位成功即赋值，
+        # stage="locate" 时也能评测定位率（不依赖后续校正）
+        result.plate_box = tuple(int(v / pp.scale) for v in best.box)
         if stage == "locate":
             result.status = Status.OK
             return result
@@ -63,8 +68,6 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
             traceback.print_exc()
             result.status, result.message = Status.RECT_FAILED, f"校正失败: {e}"
             return result
-        # 坐标换算回原图（缩放图坐标 / scale）
-        result.plate_box = tuple(int(v / pp.scale) for v in best.box)
         if quad is not None:
             result.plate_quad = [[int(x / pp.scale), int(y / pp.scale)] for x, y in quad]
         result.rect_angle = angle
