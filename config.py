@@ -66,7 +66,6 @@ class PlateConfig:
     dedup_prefer_color: bool = True     # 候选去重冲突时优先保留颜色通道候选（val 实验：边缘大噪声框挤掉颜色框会拉低 Top-1）
     edge_grad_xy: bool = True           # Sobel 取 |Sx| 与 |Sy| 较大者（val 实验：倾斜字符竖条纹变斜，纯 Sx 漏检；IoU≥0.7 +16.7pp）
     morph_union_vertical: bool = False  # 形态学补垂直核：中低角度倾斜车牌水平核连接失败时的增强（实验开关）
-    edge_grad_xy: bool = False          # Sobel 取 |Sx| 与 |Sy| 较大者（倾斜字符竖条纹变斜时的增强，实验开关）
 
     # ---- 候选评分器（§4.2）：不写死 3:1 的关键 ----
     min_area_ratio: float = 0.001       # 候选面积占整图比例下限
