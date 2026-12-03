@@ -1,0 +1,8 @@
+opencv-python
+numpy
+PySide6
+scikit-learn
+matplotlib
+hyperlpr3          # 基线（仅对比用，§4.5）
+shapely            # 多边形 IoU 备选（eval/metrics.py 已自实现，可不装）
+torch              # CPU 版即可，省份位 CNN 必装（§4.5）
