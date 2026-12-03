@@ -84,6 +84,8 @@ class PlateConfig:
     plate_h: int = 140
 
     # ---- 字符分割（§4.4）----
+    char_v_lo: int = 110                # 白色字符掩码 V 下限（HSV 主路径）
+    char_s_hi: int = 140                # 白色字符掩码 S 上限（S 高 = 蓝底）
     char_min_h_ratio: float = 0.4       # 字符高度 / 车牌高度 合理比例
     char_max_w_ratio: float = 0.6       # 字符宽度 / 车牌宽度 上限
     province_size: int = 64             # 省份汉字位归一化尺寸

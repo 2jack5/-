@@ -2,6 +2,10 @@
 """§4.6 pipeline 输出结构：贯穿 GUI / eval / records 的统一数据类型。"""
 from __future__ import annotations
 
+import math
+
+import cv2
+import numpy as np
 from dataclasses import dataclass, field
 
 
@@ -13,6 +17,21 @@ def box_to_quad(box: tuple) -> list:
     """
     x, y, w, h = box
     return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+
+
+def quad_from_contour(cnt: np.ndarray) -> list:
+    """轮廓的 minAreaRect 四角点，顺序化为"左上起顺时针"（屏幕坐标系）。
+
+    顶点序与 box_to_quad 同规：先按相对中心极角排序（屏幕坐标 y 向下，
+    极角升序即顺时针），起点取最上（并列取最左）的点。
+    locator（候选旋转 quad）与 rectify（校正前四角点）共用，勿另写。
+    """
+    pts = [(float(x), float(y)) for x, y in cv2.boxPoints(cv2.minAreaRect(cnt))]
+    cx = sum(p[0] for p in pts) / 4
+    cy = sum(p[1] for p in pts) / 4
+    ordered = sorted(pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
+    k = min(range(4), key=lambda i: (ordered[i][1], ordered[i][0]))
+    return [[ordered[(k + i) % 4][0], ordered[(k + i) % 4][1]] for i in range(4)]
 
 
 @dataclass

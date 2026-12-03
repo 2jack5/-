@@ -71,7 +71,8 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
 
         # ---- 校正 ----
         try:
-            plate_img, angle, quad = rectify.rectify(pp.clahe, best.box, cfg)
+            plate_img, angle, quad = rectify.rectify(pp.clahe, best.box, cfg,
+                                                     quad_hint=best.quad)
         except Exception as e:
             logging.getLogger(__name__).debug("阶段异常", exc_info=True)
             result.status, result.message = Status.RECT_FAILED, f"校正失败: {e}"

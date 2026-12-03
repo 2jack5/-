@@ -20,8 +20,8 @@ python tools/smoke_test.py  # 异常输入自测（四类，全过输出 PASS）
 | `config.py` | §3 / §5.2 参数 + 65 类类别清单 + status 8 值枚举 | 共用 | ✅ 已实现 |
 | `core/preprocess.py` | §4.1（CLAHE 只作用 L 通道，坐标换算） | A | ✅ 已实现 |
 | `core/locator.py` | §4.2 双通道 + 评分器（不写死 3:1） | A | ✅ 初版（2026-12-03 移植+实现，权重调参在 val） |
-| `core/rectify.py` | §4.3（minAreaRect 角度歧义避坑 §9.1） | B | TODO |
-| `core/segmenter.py` | §4.4（剔"·"、seg_count_abnormal、等比归一化） | B | TODO |
+| `core/rectify.py` | §4.3（minAreaRect 角度歧义避坑 §9.1） | B | ✅ 初版（2026-12-03 移植，quad_hint 接口） |
+| `core/segmenter.py` | §4.4（剔"·"、seg_count_abnormal、等比归一化） | B | ✅ 初版（三掩码择优 + 槽位兜底，分割留存 71.8%） |
 | `core/recognizer.py` | §4.5 双分支（省份 CNN 64×64 + HOG-SVM 48×48） | C | TODO |
 | `core/baseline_hyperlpr.py` | §6.3 基线（识别级 / 端到端双口径） | C | TODO |
 | `core/pipeline.py` | §4.6 串接 + try/except + 坐标红线 | 共用 | ✅ 已实现 |
