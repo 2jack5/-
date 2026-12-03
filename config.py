@@ -62,16 +62,21 @@ class PlateConfig:
     # ---- 边缘定位通道（§4.2）----
     edge_thresh: int = 0                # Sobel 二值化阈值，0 = 自动 Otsu
     edge_morph_ksize: int = 25          # 边缘通道膨胀水平核宽
+    enable_edge_channel: bool = True    # 边缘通道开关（§6.3 单/双通道对比实验用）
+    dedup_prefer_color: bool = True     # 候选去重冲突时优先保留颜色通道候选（val 实验：边缘大噪声框挤掉颜色框会拉低 Top-1）
+    edge_grad_xy: bool = True           # Sobel 取 |Sx| 与 |Sy| 较大者（val 实验：倾斜字符竖条纹变斜，纯 Sx 漏检；IoU≥0.7 +16.7pp）
+    morph_union_vertical: bool = False  # 形态学补垂直核：中低角度倾斜车牌水平核连接失败时的增强（实验开关）
+    edge_grad_xy: bool = False          # Sobel 取 |Sx| 与 |Sy| 较大者（倾斜字符竖条纹变斜时的增强，实验开关）
 
     # ---- 候选评分器（§4.2）：不写死 3:1 的关键 ----
     min_area_ratio: float = 0.001       # 候选面积占整图比例下限
     max_area_ratio: float = 0.15        # 上限
     aspect_lo: float = 2.0              # 宽高比区间 [2.0, 4.5]，远离 3.0 扣分不一票否决
     aspect_hi: float = 4.5
-    w_color: float = 0.35               # 评分权重：蓝色占比
-    w_edge: float = 0.30                # 评分权重：边缘密度
+    w_color: float = 0.45               # 评分权重：蓝色占比（val 扫描 2026-12-03：最特异信号）
+    w_edge: float = 0.25                # 评分权重：边缘密度
     w_aspect: float = 0.20              # 评分权重：宽高比
-    w_area: float = 0.15                # 评分权重：面积占比
+    w_area: float = 0.10                # 评分权重：面积占比
 
     # ---- 校正（§4.3）----
     tilt_persp_thresh: float = 10.0     # 倾斜角大于此值走四角点透视校正

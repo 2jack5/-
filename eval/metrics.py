@@ -73,6 +73,6 @@ def polygon_iou(quad_a: list, quad_b: list) -> float:
 
 
 def box_to_quad(box: tuple) -> list:
-    """(x, y, w, h) → [[x,y]×4] 左上起顺时针（与 §6.2 GT 格式一致）。"""
-    x, y, w, h = box
-    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+    """(x, y, w, h) → quad。权威定义在 core/data_types（全系统顶点序唯一来源）。"""
+    from core.data_types import box_to_quad as _b2q
+    return _b2q(box)

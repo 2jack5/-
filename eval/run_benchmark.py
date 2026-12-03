@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """§6.2/6.3 批量评测：定位率 / 字符准确率 / 整牌准确率。
 
+定位评测骨架期用 --stage locate（char/整牌指标依赖后续模块，full 模式下自然为 0）。
+
 用法:
     python eval/run_benchmark.py --data_dir data/degraded/gamma_0.3 --out results.csv
 
@@ -46,6 +48,8 @@ def main():
     ap.add_argument("--data_dir", required=True, help="测试图目录")
     ap.add_argument("--gt", default="", help="GT JSON 文件（缺省 = data_dir/gt.json）")
     ap.add_argument("--out", default="benchmark_result.csv", help="输出 CSV")
+    ap.add_argument("--stage", default="full", choices=["full", "locate", "rectify", "segment", "recognize"],
+                    help="跑到的阶段；骨架期定位评测用 locate（run_pipeline stage 截断）")
     args = ap.parse_args()
 
     gt_path = args.gt or os.path.join(args.data_dir, "gt.json")
@@ -59,7 +63,7 @@ def main():
         if not os.path.exists(fpath):
             continue
         t0 = time.time()
-        r = run_image(fpath, cfg)
+        r = run_image(fpath, cfg, stage=args.stage)
         t_all += time.time() - t0
 
         iou = 0.0

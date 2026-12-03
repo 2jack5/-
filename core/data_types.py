@@ -5,6 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def box_to_quad(box: tuple) -> list:
+    """(x, y, w, h) → [[x,y]×4] 左上起顺时针——全系统 quad 顶点序的唯一权威定义。
+
+    §6.2 GT（CCPD 解析 / 自采标注）与 PlateResult.plate_quad 均按此序；
+    eval/metrics 与 tools/ccpd_gt 从这里引用，不得各自另写一份。
+    """
+    x, y, w, h = box
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+
+
 @dataclass
 class CharPred:
     """单字符预测结果。"""

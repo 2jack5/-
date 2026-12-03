@@ -13,12 +13,12 @@ GUI 单步按钮复用本函数（§5.4）。
 """
 from __future__ import annotations
 
-import traceback
+import logging
 
 import numpy as np
 
 from config import Status
-from core.data_types import PlateResult
+from core.data_types import PlateResult, box_to_quad
 from core.preprocess import preprocess, load_image
 from core import locator, rectify, segmenter
 from core.recognizer import Recognizer
@@ -43,7 +43,7 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
             cands = locator.locate(pp.clahe, pp.gray, cfg, masks_out=masks)
             result.stage_thumbs.update(masks)  # 颜色/边缘掩码中间图（§5.2 数据展示）
         except Exception as e:  # 定位阶段整体失败
-            traceback.print_exc()
+            logging.getLogger(__name__).debug("阶段异常", exc_info=True)
             result.status, result.message = Status.UNKNOWN_ERROR, f"定位阶段异常: {e}"
             return result
         if not cands:
@@ -54,9 +54,17 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
             (c.score, tuple(int(v / pp.scale) for v in c.box)) for c in cands
         ]
         best = cands[0]
-        # 坐标换算回原图（缩放图坐标 / scale）——定位成功即赋值，
-        # stage="locate" 时也能评测定位率（不依赖后续校正）
+        # 坐标换算回原图（缩放图坐标 / scale）——定位成功即赋值 box 与 quad 兜底，
+        # stage="locate" 时也能直接评测定位率（不依赖后续校正）；
+        # 校正成功后 plate_quad 覆盖为透视四角（更贴合倾斜车牌）
         result.plate_box = tuple(int(v / pp.scale) for v in best.box)
+        # 评测 quad：优先用检测轮廓的旋转四角点（倾斜车牌的 AABB IoU 有物理上限），
+        # 无轮廓信息时回退 box_to_quad；校正成功后再覆盖为透视四角
+        if best.quad:
+            result.plate_quad = [[int(x / pp.scale), int(y / pp.scale)]
+                                 for x, y in best.quad]
+        else:
+            result.plate_quad = box_to_quad(result.plate_box)
         if stage == "locate":
             result.status = Status.OK
             return result
@@ -65,7 +73,7 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
         try:
             plate_img, angle, quad = rectify.rectify(pp.clahe, best.box, cfg)
         except Exception as e:
-            traceback.print_exc()
+            logging.getLogger(__name__).debug("阶段异常", exc_info=True)
             result.status, result.message = Status.RECT_FAILED, f"校正失败: {e}"
             return result
         if quad is not None:
@@ -83,7 +91,7 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
             result.status, result.message = Status.SEG_COUNT_ABNORMAL, f"分割异常，请人工核对: {e}"
             return result
         except Exception as e:
-            traceback.print_exc()
+            logging.getLogger(__name__).debug("阶段异常", exc_info=True)
             result.status, result.message = Status.SEG_FAILED, f"字符分割失败: {e}"
             return result
         if stage == "segment":
@@ -96,7 +104,7 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
         try:
             result.chars = recognizer.recognize(char_imgs)
         except Exception as e:
-            traceback.print_exc()
+            logging.getLogger(__name__).debug("阶段异常", exc_info=True)
             result.status, result.message = Status.UNKNOWN_ERROR, f"识别阶段异常: {e}"
             return result
         result.text = "".join(c.text for c in result.chars) if result.chars else None
@@ -104,7 +112,7 @@ def run_pipeline(img_bgr: np.ndarray | None, cfg, stage: str = "full",
         return result
 
     except Exception as e:  # 兜底：非预期异常
-        traceback.print_exc()
+        logging.getLogger(__name__).debug("阶段异常", exc_info=True)
         result.status, result.message = Status.UNKNOWN_ERROR, f"非预期异常: {e}"
         return result
 
