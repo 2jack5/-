@@ -42,10 +42,11 @@ from core.preprocess import load_image, preprocess
 from core import locator, rectify, segmenter
 from eval.metrics import polygon_iou
 
-# ---- GA36 版面槽位（440×140，见模块 docstring 标定说明）----
-PLATE_W, PLATE_H = 440, 140
-PROV_SLOT = (10, 60)                       # 省份汉字 x 区间
-ALNUM_C0, ALNUM_PITCH, ALNUM_HALF = 88.0, 62.4, 27.0   # 6 个字符中心/间距/半宽
+# ---- GA36 版面槽位（单一来源 config.py；2026-12-05 实测重标定 c0=87.0/pitch=62.2）----
+from config import (ALNUM_C0, ALNUM_HALF, ALNUM_PITCH, PLATE_H, PLATE_W,
+                    PROV_SLOT, ga36_centers)
+
+_CENTERS = ga36_centers()   # [35.0, 87.0, 149.2, 211.4, 273.6, 335.8, 398.0]
 FONT_CANDIDATES = [
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/STHeiti Light.ttc",
@@ -155,11 +156,11 @@ def synth_alnum(out_dir: Path, per_char: int, seed: int = 2027) -> int:
 
 
 def _synth_charset(branch_dir: Path, charset: list, img_size: int, font_px: int,
-                   per_char: int, seed: int) -> int:
+                   per_char: int, seed: int, per_override: dict | None = None) -> int:
     from PIL import Image, ImageDraw, ImageFont
 
     font_path = next((p for p in FONT_CANDIDATES if Path(p).exists()), None)
-    if font_path is None or per_char <= 0:
+    if font_path is None or (per_char <= 0 and not per_override):
         if font_path is None:
             print("[警告] 未找到中文字体，跳过字体合成")
         return 0
@@ -167,9 +168,13 @@ def _synth_charset(branch_dir: Path, charset: list, img_size: int, font_px: int,
     rng = np.random.default_rng(seed)
     made = 0
     for ch in charset:
+        per = per_override.get(ch, per_char) if per_override is not None else per_char
+        if per <= 0:
+            continue
         d = branch_dir / ch
         d.mkdir(parents=True, exist_ok=True)
-        for k in range(per_char):
+        base = _count_synth(d)
+        for k in range(per):
             # 随机蓝底深浅变化，覆盖曝光强弱
             b = int(rng.integers(140, 215))
             g = int(rng.integers(70, 125))
@@ -196,7 +201,7 @@ def _synth_charset(branch_dir: Path, charset: list, img_size: int, font_px: int,
             dst_tri = src_tri + rng.uniform(-2.5, 2.5, (3, 2)).astype(np.float32)
             M = cv2.getAffineTransform(src_tri, dst_tri)
             img = cv2.warpAffine(img, M, (img_size, img_size), borderMode=cv2.BORDER_REPLICATE)
-            cv2.imwrite(str(d / f"synth_{k:03d}.png"), img)
+            cv2.imwrite(str(d / f"synth_{base + k:03d}.png"), img)
             made += 1
     return made
 
@@ -238,8 +243,14 @@ def build_pipeline_split(src_dir: Path, out_dir: Path, cfg, min_iou: float = 0.5
     return n_made, n_plates
 
 
-def augment_gt_split(train_out_dir: Path, seed: int = 2028) -> int:
-    """对 train_out_dir 下的 GT 切图做轻度仿射/亮度增强（仅用于 train 集，扩增到 ≥2 万）。"""
+def augment_gt_split(train_out_dir: Path, seed: int = 2028,
+                     weak_times: dict | None = None) -> int:
+    """对 train_out_dir 下的 GT 切图做轻度仿射/亮度增强（仅用于 train 集）。
+
+    weak_times: {类别: 额外增强份数}——弱类真实样本多复制几份增强
+    （真实分布，无字体失配；2026-12-05 实测字体合成对弱字母类迁移有限）。
+    文件名 aug{i}_ 前缀区分份数，重跑不覆盖。
+    """
     rng = np.random.default_rng(seed)
     made = 0
     for branch in ("province", "alnum"):
@@ -249,6 +260,7 @@ def augment_gt_split(train_out_dir: Path, seed: int = 2028) -> int:
         for cdir in sorted(bdir.iterdir()):
             if not cdir.is_dir():
                 continue
+            times = 1 + int((weak_times or {}).get(cdir.name, 0))
             gt_files = sorted(cdir.glob("train_*.png"))
             for p in gt_files:
                 img = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -256,16 +268,52 @@ def augment_gt_split(train_out_dir: Path, seed: int = 2028) -> int:
                     continue
                 h, w = img.shape[:2]
                 m0, m1 = int(w * 0.12), int(w * 0.88)
-                src = np.array([[m0, m0], [m1, m0], [m0, m1]], np.float32)
-                dst = src + rng.uniform(-2.0, 2.0, (3, 2)).astype(np.float32)
-                aug = cv2.warpAffine(img, cv2.getAffineTransform(src, dst), (w, h),
-                                     borderMode=cv2.BORDER_REPLICATE)
-                gamma = rng.uniform(0.65, 1.35)
-                aug = np.clip((aug / 255.0) ** gamma * 255, 0, 255).astype(np.uint8)
-                cv2.imwrite(str(cdir / f"aug_{p.name}"), aug)
-                made += 1
-    print(f"[GT轻度增强] 新增 {made} 个字符样本")
+                for t in range(times):
+                    src = np.array([[m0, m0], [m1, m0], [m0, m1]], np.float32)
+                    dst = src + rng.uniform(-2.5, 2.5, (3, 2)).astype(np.float32)
+                    aug = cv2.warpAffine(img, cv2.getAffineTransform(src, dst), (w, h),
+                                         borderMode=cv2.BORDER_REPLICATE)
+                    gamma = rng.uniform(0.60, 1.40)
+                    aug = np.clip((aug / 255.0) ** gamma * 255, 0, 255).astype(np.uint8)
+                    if rng.random() < 0.3:
+                        aug = cv2.GaussianBlur(aug, (3, 3), rng.uniform(0.3, 0.9))
+                    prefix = "aug_" if t == 0 else f"aug{t + 1}_"
+                    cv2.imwrite(str(cdir / f"{prefix}{p.name}"), aug)
+                    made += 1
+    print(f"[GT增强] 新增 {made} 个字符样本")
     return made
+
+
+def _count_real(branch_dir: Path, cls: str) -> int:
+    """该类已有的真实/增强/管线样本数（排除 synth_*，合成数另算）。"""
+    d = branch_dir / cls
+    if not d.exists():
+        return 0
+    return sum(1 for p in d.glob("*.png") if not p.name.startswith("synth_"))
+
+
+def _count_synth(d: Path) -> int:
+    """已有合成样本数（重跑时编号顺延，避免覆盖）。"""
+    return sum(1 for p in d.glob("synth_*.png")) if d.exists() else 0
+
+
+def synth_adaptive(branch_dir: Path, charset: list, img_size: int, font_px: int,
+                   target: int, seed: int) -> int:
+    """弱类自适应补合成：每类补到 target（现有真实/增强/管线样本不足的差额）。
+
+    依据（2026-12-05 类级诊断）：val+test GT 板上字母 T 32%/Q 38%/W 47%/U 52%
+    系统性偏低——真实样本仅 ~110-190/类（强类 700-1600），统一 100 张合成
+    补不平；中文蓝牌第 2 位必为字母、第 3/4 位字母概率高，弱字母类直接
+    拉低"第 3/4 位"逐位准确率（分布假象）。
+    """
+    made = 0
+    per = {}
+    for ch in charset:
+        have = _count_real(branch_dir, ch)
+        per[ch] = int(max(0, target - have))
+    n = _synth_charset(branch_dir, charset, img_size, font_px, 0, seed,
+                       per_override=per)
+    return n
 
 
 def main():
@@ -273,8 +321,8 @@ def main():
     ap.add_argument("--train_dir", default="data/ccpd_sample/train")
     ap.add_argument("--val_dir", default="data/ccpd_sample/val")
     ap.add_argument("--out", default="data/char_dataset_made")
-    ap.add_argument("--synth-per-province", type=int, default=150)
-    ap.add_argument("--synth-per-alnum", type=int, default=100)
+    ap.add_argument("--target-per-class", type=int, default=600,
+                    help="弱类自适应合成的目标样本数（真实+增强+管线+合成）")
     ap.add_argument("--no-pipeline", action="store_true")
     ap.add_argument("--no-aug", action="store_true")
     args = ap.parse_args()
@@ -285,10 +333,25 @@ def main():
     if not args.no_pipeline:
         build_pipeline_split(Path(args.train_dir), out / "train", cfg)
     if not args.no_aug:
-        augment_gt_split(out / "train")
-    np_ = synth_provinces(out / "train", args.synth_per_province)
-    na_ = synth_alnum(out / "train", args.synth_per_alnum)
-    print(f"[字体合成] 省份 {np_} 个 + 字母数字 {na_} 个 → {out}/train/")
+        # 弱类多份增强（真实分布）：类级诊断（docs/实验记录）显示 T/Q/W/U/M/L 等
+        # 真实样本 <220/类，是 GT 板逐位准确率偏低的主因；字体合成迁移有限，
+        # 改为弱类真实样本 ×3 增强。
+        weak = {c for c in ALNUM_CLASSES if _count_real(out / "train" / "alnum", c) < 250}
+        weak |= {c for c in PROVINCES if _count_real(out / "train" / "province", c) < 150}
+        print(f"[弱类多份增强] {sorted(weak)}")
+        augment_gt_split(out / "train", weak_times={c: 2 for c in weak})
+    # 先算好每个类还缺多少，再一次合成（自适应：弱类多补、强类不补）
+    total_alnum = {c: _count_real(out / "train" / "alnum", c) for c in ALNUM_CLASSES}
+    total_prov = {c: _count_real(out / "train" / "province", c) for c in PROVINCES}
+    per_alnum = {c: max(0, args.target_per_class - n) for c, n in total_alnum.items()}
+    per_prov = {c: max(0, args.target_per_class - n) for c, n in total_prov.items()}
+    na_ = _synth_charset(out / "train" / "alnum", ALNUM_CLASSES, cfg.alnum_size, 38,
+                         0, 2027, per_override=per_alnum)
+    np_ = _synth_charset(out / "train" / "province", PROVINCES, cfg.province_size, 52,
+                         0, 2026, per_override=per_prov)
+    print(f"[字体合成-自适应] 省份 {np_} 个 + 字母数字 {na_} 个 → {out}/train/")
+    weak = sorted(per_alnum.items(), key=lambda kv: -kv[1])[:6]
+    print(f"  补得最多的字母数字类: {weak}")
 
 
 if __name__ == "__main__":

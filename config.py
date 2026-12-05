@@ -26,6 +26,29 @@ assert len(ALNUM_CLASSES) == 34, len(ALNUM_CLASSES)
 CLASSES = PROVINCES + ALNUM_CLASSES
 
 
+# ---------------------------------------------------------------- GA36 版面（440×140，单一来源）
+# 标定：300 张 GT-warp 平均投影 + 清晰图人工核对（2026-12-05 实测
+# 最小二乘 c0=87.0 / pitch=62.2，与原 88.0/62.4 偏差 ≤4px——槽位本身无恙，
+# 第 3/4 位偏低的真因是弱字母类样本不足，见 docs/实验记录.md）。
+PLATE_W, PLATE_H = 440, 140
+PROV_SLOT = (10, 60)                                   # 省份汉字 x 区间
+ALNUM_C0, ALNUM_PITCH, ALNUM_HALF = 87.0, 62.2, 27.0   # 6 个字母数字字符中心/间距/半宽
+
+
+def ga36_centers() -> list:
+    """7 个字符中心 x（像素）：省份 ≈35，字母数字 87 + 62.2i。"""
+    return [(PROV_SLOT[0] + PROV_SLOT[1]) / 2.0] + [
+        ALNUM_C0 + ALNUM_PITCH * i for i in range(6)
+    ]
+
+
+def ga36_slots() -> list:
+    """7 个字符槽位窗口 [(x0,x1)×7]（像素）：相邻中心中点为界，首尾取板边。"""
+    cs = ga36_centers()
+    bounds = [0.0] + [(cs[i] + cs[i + 1]) / 2.0 for i in range(len(cs) - 1)] + [float(PLATE_W)]
+    return [(bounds[i], bounds[i + 1]) for i in range(len(cs))]
+
+
 # ---------------------------------------------------------------- status 枚举（§4.6，8 值固定）
 class Status:
     OK = "ok"
