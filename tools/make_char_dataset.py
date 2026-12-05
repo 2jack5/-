@@ -69,8 +69,15 @@ def _norm(img: np.ndarray, bg_color, out_size: int) -> np.ndarray:
     return _normalize_char(img, bg_color, out_size)
 
 
-def cut_chars(plate_img: np.ndarray, cfg) -> list | None:
-    """GT 校正车牌图 → 7 个归一化字符图（固定版面槽位 + 墨迹竖向裁剪）。"""
+def cut_chars(plate_img: np.ndarray, cfg, jitter: bool = False,
+              rng: np.random.Generator | None = None) -> list | None:
+    """GT 校正车牌图 → 7 个归一化字符图（固定版面槽位 + 墨迹竖向裁剪）。
+
+    jitter=True（仅训练切样用，val 保持干净）：窗口随机平移 ±8px、宽度
+    ±3px、条带 ±2.5° 旋转——真实推理时车牌校正总有残余偏差，训练样本
+    全部完美对齐会使识别器对偏移零容忍（实测：定位 IoU<0.7 的样本字符
+    准确率 21%，GT 板上限 77.6%）。
+    """
     gray = cv2.cvtColor(plate_img, cv2.COLOR_BGR2GRAY)
     _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     rows = np.where(bw.sum(axis=1) > 0.04 * 255 * PLATE_W)[0]
@@ -78,22 +85,36 @@ def cut_chars(plate_img: np.ndarray, cfg) -> list | None:
         return None
     y0, y1 = max(0, rows[0] - 3), min(PLATE_H, rows[-1] + 4)
     slots = [PROV_SLOT] + [
-        (int(ALNUM_C0 + ALNUM_PITCH * i - ALNUM_HALF), int(ALNUM_C0 + ALNUM_PITCH * i + ALNUM_HALF))
+        (ALNUM_C0 + ALNUM_PITCH * i - ALNUM_HALF, ALNUM_C0 + ALNUM_PITCH * i + ALNUM_HALF)
         for i in range(6)
     ]
     bg = np.median(plate_img[y0:y1][bw[y0:y1] == 0].reshape(-1, 3), axis=0) \
         if (bw[y0:y1] == 0).any() else None
     out = []
     for i, (a, b) in enumerate(slots):
-        strip = plate_img[y0:y1, max(0, a):min(PLATE_W, b)]
+        if jitter:
+            dx = float(rng.uniform(-8, 8))
+            dw = float(rng.uniform(-3, 3))
+            a, b = a + dx - dw / 2, b + dx + dw / 2
+        strip = plate_img[y0:y1, max(0, int(a)):min(PLATE_W, int(b))]
         if strip.shape[1] < 10:
             return None
+        if jitter and rng.random() < 0.5:
+            ang = float(rng.uniform(-2.5, 2.5))
+            h, w = strip.shape[:2]
+            M = cv2.getRotationMatrix2D((w / 2, h / 2), ang, 1.0)
+            strip = cv2.warpAffine(strip, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
         out.append(_norm(strip, bg, cfg.province_size if i == 0 else cfg.alnum_size))
     return out
 
 
-def build_split(src_dir: Path, out_dir: Path, split_name: str, cfg) -> tuple:
-    """一个图像目录 → 字符样本（固定版面切样）。返回 (写入数, 跳过图数)。"""
+def build_split(src_dir: Path, out_dir: Path, split_name: str, cfg,
+                jitter: bool = False) -> tuple:
+    """一个图像目录 → 字符样本（固定版面切样）。返回 (写入数, 跳过图数)。
+
+    jitter 仅对 train 生效（val 保持干净样本以获得诚实的验证指标）。
+    """
+    rng = np.random.default_rng(2029 if jitter else 0)
     gt_path = src_dir / "gt.json"
     if not gt_path.exists():
         print(f"[跳过] {src_dir} 无 gt.json（先跑 tools/ccpd_gt.py）")
@@ -108,7 +129,8 @@ def build_split(src_dir: Path, out_dir: Path, split_name: str, cfg) -> tuple:
             n_skip += 1
             continue
         img = load_image(str(img_path))
-        chars = cut_chars(warp_plate(img, item["quad"]), cfg)
+        chars = cut_chars(warp_plate(img, item["quad"]), cfg,
+                          jitter=jitter, rng=rng)
         if chars is None or len(chars) != 7:
             n_skip += 1
             continue
@@ -258,7 +280,7 @@ def main():
     args = ap.parse_args()
     cfg = PlateConfig()
     out = Path(args.out)
-    build_split(Path(args.train_dir), out / "train", "train", cfg)
+    build_split(Path(args.train_dir), out / "train", "train", cfg, jitter=True)
     build_split(Path(args.val_dir), out / "val", "val", cfg)
     if not args.no_pipeline:
         build_pipeline_split(Path(args.train_dir), out / "train", cfg)
