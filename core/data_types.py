@@ -22,16 +22,17 @@ def box_to_quad(box: tuple) -> list:
 def quad_from_contour(cnt: np.ndarray) -> list:
     """轮廓的 minAreaRect 四角点，顺序化为"左上起顺时针"（屏幕坐标系）。
 
-    顶点序与 box_to_quad 同规：先按相对中心极角排序（屏幕坐标 y 向下，
-    极角升序即顺时针），起点取最上（并列取最左）的点。
-    locator（候选旋转 quad）与 rectify（校正前四角点）共用，勿另写。
+    先按 x 分左右两组，各组再按 y 分上下，固定输出 [TL, TR, BR, BL]，
+    避免上仰车牌右上角 y 更小导致 min(y,x) 把右上误作起点而旋转 90°。
     """
     pts = [(float(x), float(y)) for x, y in cv2.boxPoints(cv2.minAreaRect(cnt))]
-    cx = sum(p[0] for p in pts) / 4
-    cy = sum(p[1] for p in pts) / 4
-    ordered = sorted(pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
-    k = min(range(4), key=lambda i: (ordered[i][1], ordered[i][0]))
-    return [[ordered[(k + i) % 4][0], ordered[(k + i) % 4][1]] for i in range(4)]
+    by_x = sorted(pts, key=lambda p: p[0])
+    left2 = sorted(by_x[:2], key=lambda p: p[1])
+    right2 = sorted(by_x[2:], key=lambda p: p[1])
+    return [[left2[0][0], left2[0][1]],
+            [right2[0][0], right2[0][1]],
+            [right2[1][0], right2[1][1]],
+            [left2[1][0], left2[1][1]]]
 
 
 @dataclass

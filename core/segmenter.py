@@ -142,12 +142,24 @@ def _valley_conf(proj: np.ndarray, s: int, e: int, W: int) -> float:
     return float(np.clip((peak - valley) / max(peak, 1.0), 0.0, 1.0))
 
 
+_GA36_SLOTS = (
+    (0.000, 0.125),
+    (0.130, 0.255),
+    (0.295, 0.425),
+    (0.440, 0.570),
+    (0.585, 0.715),
+    (0.730, 0.860),
+    (0.875, 1.000),
+)
+
+
 def segment(plate_img) -> list:
     """输入校正后车牌图 (140, 440, 3)，返回 7 个 (归一化字符图, 置信度)。
 
+    - 外缘蓝域裁剪 + 自适应去边框 + 竖向墨迹范围 y0:y1 裁剪（与训练集同分布）；
+    - 按 GA36 版面 7 槽位对齐投影区间（含第 2/3 位"·"分隔空隙），单槽偏离时用槽界兜底；
     - 省份位 cfg.province_size=64，字母数字位 cfg.alnum_size=48（等比+底色 padding）；
-    - 槽位兜底切分的置信度降为 0.3（识别可用但证据弱）；
-    - 投影与槽位兜底都失败 → SegCountAbnormal（不许静默猜满，§4.4 第 6 条）。
+    - 投影异常 → SegCountAbnormal（不许静默猜满，§4.4 第 6 条）。
     """
     if plate_img is None or plate_img.size == 0:
         raise ValueError("分割输入为空")
@@ -157,64 +169,63 @@ def segment(plate_img) -> list:
     mask = _char_mask(plate_img, cfg)
     mask, x0, x1 = _remove_borders(mask)
 
+    # 清除蓝牌横向范围之外的非蓝背景/保险杠白色干扰
+    hsv = cv2.cvtColor(plate_img, cv2.COLOR_BGR2HSV)
+    bmask = cv2.inRange(hsv, (90, 40, 30), (135, 255, 255))
+    b_cols = np.where((bmask > 0).mean(axis=0) > 0.12)[0]
+    if len(b_cols) > int(0.4 * W):
+        mask[:, :max(0, int(b_cols[0]))] = 0
+        mask[:, min(W, int(b_cols[-1]) + 1):] = 0
+
+    rows = np.where((mask > 0).sum(axis=1) > 0.04 * W)[0]
+    y0, y1 = (max(0, int(rows[0]) - 3), min(H, int(rows[-1]) + 4)) if len(rows) >= 20 else (0, H)
+
     runs, proj = _projection_runs(mask)
-
-    # "·"分隔点：位于第 2/3 位之间（x ≈ 0.30~0.50W）的窄峰，位置规则优先剔除
+    # "·"分隔点：位于第 2/3 位之间（x ≈ 0.25~0.45W）的窄峰，优先剔除
     runs = [r for r in runs
-            if not ((r[1] - r[0]) < 0.12 * W and 0.30 * W <= (r[0] + r[1]) / 2 <= 0.50 * W)]
-
-    # extras 剔除：①高度判据（活跃行跨度 < 40%H 的是残留噪声）②丢中间最窄峰保首尾
+            if not ((r[1] - r[0]) < 0.12 * W and 0.25 * W <= (r[0] + r[1]) / 2 <= 0.45 * W)]
     if len(runs) > 7:
         def row_span(r):
-            rows = np.where(mask[:, r[0]:r[1]].sum(axis=1) > 0)[0]
-            return (rows[-1] - rows[0] + 1) if len(rows) else 0
+            rs = np.where(mask[:, r[0]:r[1]].sum(axis=1) > 0)[0]
+            return (rs[-1] - rs[0] + 1) if len(rs) else 0
         runs = [r for r in runs if row_span(r) >= cfg.char_min_h_ratio * H] or runs
-    while len(runs) > 7:
-        cands = range(1, len(runs) - 1) if len(runs) > 2 else range(len(runs))
-        j = min(cands, key=lambda i: runs[i][1] - runs[i][0])
-        runs.pop(j)
 
-    bg_color = np.median(plate_img[(mask == 0)], axis=0).astype(np.uint8) \
-        if (mask == 0).any() else None
+    bg_color = np.median(plate_img[y0:y1][(mask[y0:y1] == 0)], axis=0).astype(np.uint8) \
+        if (mask[y0:y1] == 0).any() else None
 
-    if len(runs) == 7:
-        out = []
-        for i, (s, e) in enumerate(runs):
-            size = cfg.province_size if i == 0 else cfg.alnum_size
-            out.append((_normalize_char(plate_img[:, s:e], bg_color, size),
-                        round(_valley_conf(proj, s, e, W), 3)))
-        return out
-
-    # ---- 槽位对齐兜底（§4.4 第 4 条"固定比例切分"，run ∈ [4,10] 才尝试）----
     ink_cols = np.where(proj > max(2, int(0.05 * H)))[0]
-    if len(runs) < 4 or len(runs) > 10 or len(ink_cols) < 20:
-        raise SegCountAbnormal(f"切出 {len(runs)} 个字符区块且无法槽位兜底，请人工核对")
+    if len(runs) < 3 or len(runs) > 14 or len(ink_cols) < 20:
+        raise SegCountAbnormal(f"切出 {len(runs)} 个字符区块且无法槽位对齐，请人工核对")
 
-    # 墨迹范围等分 7 槽；run 按中心对齐就近槽位，空槽用槽位界
-    span = (ink_cols[-1] - ink_cols[0]) / 7.0
-    slots = [(ink_cols[0] + i * span, ink_cols[0] + (i + 1) * span) for i in range(7)]
+    L, R = int(ink_cols[0]), int(ink_cols[-1]) + 1
+    span_w = max(R - L, 40)
     used = set()
     out = []
-    for i, (sx, ex) in enumerate(slots):
-        cx = (sx + ex) / 2
-        near = sorted(((abs((r[0] + r[1]) / 2 - cx), r) for r in runs), key=lambda t: t[0])
-        match = None
-        for d, r in near:
-            if id(r) not in used:
-                match = r
-                break
-        if match is not None and match[0] >= sx - span * 0.5 and match[1] <= ex + span * 0.5:
-            used.add(id(match))
-            s, e = match
+    for i, (ra, rb) in enumerate(_GA36_SLOTS):
+        sx = max(0, L + int(round(ra * span_w)))
+        ex = min(W, L + int(round(rb * span_w)))
+        scx = (sx + ex) / 2.0
+        sw = max(ex - sx, 1)
+        best_r = None
+        best_d = 1e9
+        for r in runs:
+            if id(r) in used:
+                continue
+            rcx = (r[0] + r[1]) / 2.0
+            rw = r[1] - r[0]
+            d = abs(rcx - scx)
+            if d < 0.40 * sw and 0.45 * sw <= rw <= 1.35 * sw and d < best_d:
+                best_d = d
+                best_r = r
+        if best_r is not None:
+            used.add(id(best_r))
+            s, e = best_r
             conf = _valley_conf(proj, s, e, W)
         else:
-            s, e = int(sx), int(ex)
-            # 槽内按墨迹微调边界，去掉槽两端的空白
-            inner = np.where(proj[s:e] > max(2, int(0.05 * H)))[0]
-            if len(inner) == 0:
-                raise SegCountAbnormal(f"槽位 {i} 无墨迹，切分失败，请人工核对")
-            s, e = s + inner[0], s + inner[-1] + 1
-            conf = 0.3                                  # 兜底切分降权
+            s, e = sx, ex
+            if e <= s + 2:
+                raise SegCountAbnormal(f"槽位 {i} 宽度异常，请人工核对")
+            conf = 0.35
         size = cfg.province_size if i == 0 else cfg.alnum_size
-        out.append((_normalize_char(plate_img[:, s:e], bg_color, size), round(conf, 3)))
+        out.append((_normalize_char(plate_img[y0:y1, s:e], bg_color, size), round(conf, 3)))
     return out

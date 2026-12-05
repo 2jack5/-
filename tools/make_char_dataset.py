@@ -37,8 +37,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config import PROVINCES, PlateConfig
-from core.preprocess import load_image
+from config import ALNUM_CLASSES, PROVINCES, PlateConfig
+from core.preprocess import load_image, preprocess
+from core import locator, rectify, segmenter
+from eval.metrics import polygon_iou
 
 # ---- GA36 版面槽位（440×140，见模块 docstring 标定说明）----
 PLATE_W, PLATE_H = 440, 140
@@ -122,37 +124,125 @@ def build_split(src_dir: Path, out_dir: Path, split_name: str, cfg) -> tuple:
 
 def synth_provinces(out_dir: Path, per_province: int, seed: int = 2026) -> int:
     """字体合成省份汉字（蓝底白字 + 光照/模糊/噪声/微形变增强）。"""
+    return _synth_charset(out_dir / "province", PROVINCES, 64, 52, per_province, seed)
+
+
+def synth_alnum(out_dir: Path, per_char: int, seed: int = 2027) -> int:
+    """字体合成字母数字（补足 Q/W/U/T 等稀缺字母样本）。"""
+    return _synth_charset(out_dir / "alnum", ALNUM_CLASSES, 48, 38, per_char, seed)
+
+
+def _synth_charset(branch_dir: Path, charset: list, img_size: int, font_px: int,
+                   per_char: int, seed: int) -> int:
     from PIL import Image, ImageDraw, ImageFont
 
     font_path = next((p for p in FONT_CANDIDATES if Path(p).exists()), None)
-    if font_path is None:
-        print("[警告] 未找到中文字体，跳过字体合成")
+    if font_path is None or per_char <= 0:
+        if font_path is None:
+            print("[警告] 未找到中文字体，跳过字体合成")
         return 0
-    font = ImageFont.truetype(font_path, 54, index=0)
+    font = ImageFont.truetype(font_path, font_px, index=0)
     rng = np.random.default_rng(seed)
     made = 0
-    for prov in PROVINCES:
-        d = out_dir / "province" / prov
+    for ch in charset:
+        d = branch_dir / ch
         d.mkdir(parents=True, exist_ok=True)
-        for k in range(per_province):
-            canvas = np.full((64, 64, 3), (180, 100, 40), np.uint8)   # GB 蓝牌近似 BGR
+        for k in range(per_char):
+            # 随机蓝底深浅变化，覆盖曝光强弱
+            b = int(rng.integers(140, 215))
+            g = int(rng.integers(70, 125))
+            r = int(rng.integers(15, 65))
+            canvas = np.full((img_size, img_size, 3), (b, g, r), np.uint8)
             pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
-            ImageDraw.Draw(pil).text((32, 32), prov, font=font, fill=(255, 255, 255), anchor="mm")
+            dx, dy = int(rng.integers(-3, 4)), int(rng.integers(-3, 4))
+            ImageDraw.Draw(pil).text(
+                (img_size // 2 + dx, img_size // 2 + dy),
+                ch, font=font, fill=(245, 245, 245), anchor="mm",
+            )
             img = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
-            gamma = rng.uniform(0.5, 1.4)                             # 光照
+            gamma = rng.uniform(0.45, 1.5)
             img = np.clip((img / 255.0) ** gamma * 255, 0, 255).astype(np.uint8)
-            if rng.random() < 0.5:                                    # 模糊
+            if rng.random() < 0.5:
                 img = cv2.GaussianBlur(img, (3, 3), rng.uniform(0.3, 1.2))
-            if rng.random() < 0.4:                                    # 噪声
-                img = np.clip(img.astype(np.int16)
-                              + rng.normal(0, 8, img.shape).clip(-30, 30), 0, 255).astype(np.uint8)
-            M = cv2.getAffineTransform(                               # 微形变
-                np.array([[6, 6], [58, 6], [6, 58]], np.float32)
-                + rng.uniform(-2, 2, (3, 2)).astype(np.float32),
-                np.array([[6, 6], [58, 6], [6, 58]], np.float32))
-            img = cv2.warpAffine(img, M, (64, 64), borderMode=cv2.BORDER_REPLICATE)
+            if rng.random() < 0.4:
+                img = np.clip(
+                    img.astype(np.int16) + rng.normal(0, 8, img.shape).clip(-30, 30), 0, 255
+                ).astype(np.uint8)
+            m0 = int(round(img_size * 0.10))
+            m1 = img_size - m0
+            src_tri = np.array([[m0, m0], [m1, m0], [m0, m1]], np.float32)
+            dst_tri = src_tri + rng.uniform(-2.5, 2.5, (3, 2)).astype(np.float32)
+            M = cv2.getAffineTransform(src_tri, dst_tri)
+            img = cv2.warpAffine(img, M, (img_size, img_size), borderMode=cv2.BORDER_REPLICATE)
             cv2.imwrite(str(d / f"synth_{k:03d}.png"), img)
             made += 1
+    return made
+
+
+def build_pipeline_split(src_dir: Path, out_dir: Path, cfg, min_iou: float = 0.55) -> tuple:
+    """任务书 C2：从训练集走真实 locator→rectify→segmenter 路径采同分布样本（严禁触碰 val/test）。"""
+    gt_path = src_dir / "gt.json"
+    if not gt_path.exists():
+        return 0, 0
+    with open(gt_path, encoding="utf-8") as f:
+        by_file = {item["file"]: item for item in json.load(f)}
+    n_made, n_plates = 0, 0
+    for img_path in sorted(src_dir.glob("*.jpg")):
+        item = by_file.get(img_path.name)
+        if item is None or len(item.get("plate", "")) != 7:
+            continue
+        img = load_image(str(img_path))
+        pp = preprocess(img, cfg)
+        cands = locator.locate(pp.clahe, pp.gray, cfg)
+        if not cands:
+            continue
+        best = cands[0]
+        quad_orig = [[x / pp.scale, y / pp.scale] for x, y in best.quad] if best.quad else None
+        if not quad_orig or polygon_iou(quad_orig, item["quad"]) < min_iou:
+            continue
+        try:
+            plate_img, _, _ = rectify.rectify(pp.clahe, best.box, cfg, quad_hint=best.quad)
+            chars = segmenter.segment(plate_img)
+        except Exception:
+            continue
+        n_plates += 1
+        for i, (ch_img, _) in enumerate(chars):
+            branch = "province" if i == 0 else "alnum"
+            d = out_dir / branch / item["plate"][i]
+            d.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(d / f"pipe_{img_path.stem}_{i}.png"), ch_img)
+            n_made += 1
+    print(f"[pipeline同分布] 采自 {n_plates} 张合格定位板 → {n_made} 个字符样本")
+    return n_made, n_plates
+
+
+def augment_gt_split(train_out_dir: Path, seed: int = 2028) -> int:
+    """对 train_out_dir 下的 GT 切图做轻度仿射/亮度增强（仅用于 train 集，扩增到 ≥2 万）。"""
+    rng = np.random.default_rng(seed)
+    made = 0
+    for branch in ("province", "alnum"):
+        bdir = train_out_dir / branch
+        if not bdir.exists():
+            continue
+        for cdir in sorted(bdir.iterdir()):
+            if not cdir.is_dir():
+                continue
+            gt_files = sorted(cdir.glob("train_*.png"))
+            for p in gt_files:
+                img = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+                if img is None:
+                    continue
+                h, w = img.shape[:2]
+                m0, m1 = int(w * 0.12), int(w * 0.88)
+                src = np.array([[m0, m0], [m1, m0], [m0, m1]], np.float32)
+                dst = src + rng.uniform(-2.0, 2.0, (3, 2)).astype(np.float32)
+                aug = cv2.warpAffine(img, cv2.getAffineTransform(src, dst), (w, h),
+                                     borderMode=cv2.BORDER_REPLICATE)
+                gamma = rng.uniform(0.65, 1.35)
+                aug = np.clip((aug / 255.0) ** gamma * 255, 0, 255).astype(np.uint8)
+                cv2.imwrite(str(cdir / f"aug_{p.name}"), aug)
+                made += 1
+    print(f"[GT轻度增强] 新增 {made} 个字符样本")
     return made
 
 
@@ -161,14 +251,22 @@ def main():
     ap.add_argument("--train_dir", default="data/ccpd_sample/train")
     ap.add_argument("--val_dir", default="data/ccpd_sample/val")
     ap.add_argument("--out", default="data/char_dataset_made")
-    ap.add_argument("--synth-per-province", type=int, default=60)
+    ap.add_argument("--synth-per-province", type=int, default=150)
+    ap.add_argument("--synth-per-alnum", type=int, default=100)
+    ap.add_argument("--no-pipeline", action="store_true")
+    ap.add_argument("--no-aug", action="store_true")
     args = ap.parse_args()
     cfg = PlateConfig()
     out = Path(args.out)
     build_split(Path(args.train_dir), out / "train", "train", cfg)
     build_split(Path(args.val_dir), out / "val", "val", cfg)
-    n = synth_provinces(out / "train", args.synth_per_province)
-    print(f"[字体合成] 省份样本 {n} 个 → {out}/train/province/")
+    if not args.no_pipeline:
+        build_pipeline_split(Path(args.train_dir), out / "train", cfg)
+    if not args.no_aug:
+        augment_gt_split(out / "train")
+    np_ = synth_provinces(out / "train", args.synth_per_province)
+    na_ = synth_alnum(out / "train", args.synth_per_alnum)
+    print(f"[字体合成] 省份 {np_} 个 + 字母数字 {na_} 个 → {out}/train/")
 
 
 if __name__ == "__main__":

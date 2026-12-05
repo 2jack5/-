@@ -53,18 +53,18 @@ class PlateConfig:
     clahe_grid: int = 8                 # CLAHE tileGridSize
 
     # ---- 颜色定位通道（§4.2）：HSV 蓝底色范围 ----
-    h_lo: int = 100
-    h_hi: int = 130
-    s_lo: int = 60
-    v_lo: int = 60
-    color_morph_ksize: int = 15         # 颜色通道闭运算水平核宽（高固定 3）
+    h_lo: int = 95
+    h_hi: int = 132
+    s_lo: int = 50
+    v_lo: int = 45
+    color_morph_ksize: int = 17         # 颜色通道闭运算水平核宽（高固定 3）
 
     # ---- 边缘定位通道（§4.2）----
     edge_thresh: int = 0                # Sobel 二值化阈值，0 = 自动 Otsu
-    edge_morph_ksize: int = 25          # 边缘通道膨胀水平核宽
+    edge_morph_ksize: int = 21          # 边缘通道闭运算水平核宽
     enable_edge_channel: bool = True    # 边缘通道开关（§6.3 单/双通道对比实验用）
-    dedup_prefer_color: bool = True     # 候选去重冲突时优先保留颜色通道候选（val 实验：边缘大噪声框挤掉颜色框会拉低 Top-1）
-    edge_grad_xy: bool = True           # Sobel 取 |Sx| 与 |Sy| 较大者（val 实验：倾斜字符竖条纹变斜，纯 Sx 漏检；IoU≥0.7 +16.7pp）
+    dedup_prefer_color: bool = True     # 候选去重冲突时保留更高分候选（历史兼容字段）
+    edge_grad_xy: bool = True           # Sobel 评分融合 |Sx| 与 0.4*|Sy|
     morph_union_vertical: bool = False  # 形态学补垂直核：中低角度倾斜车牌水平核连接失败时的增强（实验开关）
 
     # ---- 候选评分器（§4.2）：不写死 3:1 的关键 ----
@@ -72,10 +72,11 @@ class PlateConfig:
     max_area_ratio: float = 0.15        # 上限
     aspect_lo: float = 2.0              # 宽高比区间 [2.0, 4.5]，远离 3.0 扣分不一票否决
     aspect_hi: float = 4.5
-    w_color: float = 0.45               # 评分权重：蓝色占比（val 扫描 2026-12-03：最特异信号）
+    w_color: float = 0.40               # 评分权重：蓝色占比
     w_edge: float = 0.25                # 评分权重：边缘密度
-    w_aspect: float = 0.20              # 评分权重：宽高比
+    w_aspect: float = 0.15              # 评分权重：宽高比
     w_area: float = 0.10                # 评分权重：面积占比
+    w_char: float = 0.10                # 评分权重：字符纹理门控（白字+梯度，抑制纯蓝车身）
 
     # ---- 校正（§4.3）----
     tilt_persp_thresh: float = 10.0     # 倾斜角大于此值走四角点透视校正

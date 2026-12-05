@@ -55,143 +55,169 @@ def _rect_iou(a: tuple, b: tuple) -> float:
 
 
 def _color_channel(clahe: np.ndarray, cfg) -> tuple[list, np.ndarray, list]:
-    """颜色通道：HSV 蓝底掩码 → 水平长核闭运算 → 轮廓候选（缩放图坐标）。
+    """颜色通道：HSV 蓝底掩码 → 水平长核闭运算（+开运算断车身粘连）→ 轮廓候选（缩放图坐标）。
 
-    cfg.morph_union_vertical=True 时补一轮垂直核（3×ksize）取并集——
-    中低角度倾斜车牌的水平连接失败兜底（val 失败分析驱动的增强，2026-12-03）。
-    返回 (boxes, mask, contours)，boxes[i] 与 contours[i] 一一对应。
+    返回 (boxes, raw_blue_mask, contours)，boxes[i] 与 contours[i] 一一对应。
     """
     hsv = cv2.cvtColor(clahe, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (cfg.h_lo, cfg.s_lo, cfg.v_lo), (cfg.h_hi, 255, 255))
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (cfg.color_morph_ksize, 3))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    raw_mask = cv2.inRange(hsv, (cfg.h_lo, cfg.s_lo, cfg.v_lo), (cfg.h_hi, 255, 255))
+    k_close = max(3, int(cfg.color_morph_ksize))
+    # 1) 直接闭运算保留小/薄车牌轮廓；2) 先开运算断掉与蓝车身的细桥再宽闭运算跨越"·"间隙
+    mask_direct = cv2.morphologyEx(
+        raw_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k_close, 3))
+    )
+    mask_open = cv2.morphologyEx(raw_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    mask_clean = cv2.morphologyEx(
+        mask_open, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k_close + 4, 3))
+    )
     boxes: list = []
     all_cnts: list = []
-    src = [mask]
+    src = [mask_direct, mask_clean]
     if getattr(cfg, "morph_union_vertical", False):
-        vkernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, cfg.color_morph_ksize))
-        src.append(cv2.morphologyEx(mask, cv2.MORPH_CLOSE, vkernel))
+        vkernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, k_close))
+        src.append(cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, vkernel))
     for m in src:
         contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for c in contours:
-            if cv2.contourArea(c) > 0:
+            if cv2.contourArea(c) > 60:
                 boxes.append(cv2.boundingRect(c))
                 all_cnts.append(c)
-    return boxes, mask, all_cnts
+    return boxes, raw_mask, all_cnts
 
 
 def _edge_channel(gray: np.ndarray, cfg) -> tuple[list, np.ndarray, list]:
-    """边缘通道：垂直 Sobel → 二值化 → 水平膨胀 → 轮廓候选（低光照兜底主力）。
-
-    cfg.edge_grad_xy=True 时梯度取 |Sx| 与 |Sy| 较大者——倾斜车牌的字符
-    竖条纹会变斜，纯 Sx 会漏（val 失败分析驱动的增强）。
-    """
+    """边缘通道：垂直 Sobel → 二值化 → 闭运算连接字符 + 竖向开运算抹除格栅横线 → 轮廓候选。"""
     sobel_x = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
-    if getattr(cfg, "edge_grad_xy", False):
-        sobel_y = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
-        sobel = np.maximum(sobel_x, sobel_y)
-    else:
-        sobel = sobel_x
-    mag = cv2.convertScaleAbs(sobel)          # 车牌字符竖条纹密集 → 垂直梯度能量高
+    mag = cv2.convertScaleAbs(sobel_x)        # 字符竖条纹梯度，避免格栅水平线粘连整车
     if cfg.edge_thresh == 0:                  # 0 = 自动 Otsu
-        thresh, mask = cv2.threshold(mag, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        _, mask = cv2.threshold(mag, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     else:
         _, mask = cv2.threshold(mag, cfg.edge_thresh, 255, cv2.THRESH_BINARY)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (cfg.edge_morph_ksize, 3))
-    mask = cv2.dilate(mask, kernel)
+    k_close = max(3, int(cfg.edge_morph_ksize))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k_close, 3)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, k_close - 4), 3)))
     boxes: list = []
     all_cnts: list = []
     src = [mask]
     if getattr(cfg, "morph_union_vertical", False):
-        vkernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, cfg.edge_morph_ksize))
+        vkernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, k_close))
         src.append(cv2.dilate(mask, vkernel))
     for m in src:
         contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for c in contours:
-            if cv2.contourArea(c) > 0:
+            if cv2.contourArea(c) > 80:
                 boxes.append(cv2.boundingRect(c))
                 all_cnts.append(c)
     return boxes, mask, all_cnts
 
 
-def _merge(cands: list, iou_dedup: float = 0.5, prefer_color: bool = False) -> list:
-    """两通道候选求并集，IoU 去重。
-
-    默认保留面积较大者；cfg.dedup_prefer_color=True 时颜色通道候选优先——
-    val 实验发现边缘通道的大噪声框在去重中挤掉颜色框会拉低 Top-1（2026-12-03）。
-    """
-    if prefer_color:
-        cands = sorted(cands, key=lambda c: (c.channel != "color",
-                                             c.box[2] * c.box[3]), reverse=True)
-    else:
-        cands = sorted(cands, key=lambda c: c.box[2] * c.box[3], reverse=True)
+def _suppress_duplicates(scored: list, iou_dedup: float = 0.55) -> list:
+    """按评分降序去重，并抑制被完整车牌包含的半块残片（如缺失省份位的 5 字符子框）。"""
     kept: list = []
-    for c in cands:
-        if all(_rect_iou(c.box, k.box) < iou_dedup for k in kept):
+    for c in scored:
+        cx1, cy1, cw, ch = c.box
+        c_area = max(cw * ch, 1)
+        suppress = False
+        for k in kept:
+            if _rect_iou(c.box, k.box) >= iou_dedup:
+                suppress = True
+                break
+            kx1, ky1, kw, kh = k.box
+            ix = max(0, min(cx1 + cw, kx1 + kw) - max(cx1, kx1))
+            iy = max(0, min(cy1 + ch, ky1 + kh) - max(cy1, ky1))
+            if (ix * iy) / c_area > 0.70 and (kw * kh) > c_area * 1.25:
+                suppress = True
+                break
+        if not suppress:
             kept.append(c)
     return kept
 
 
 def score_candidates(cands: list, clahe: np.ndarray, gray: np.ndarray,
                      cfg, color_mask: np.ndarray, sobel_mag: np.ndarray) -> list:
-    """评分器（§4.2，不写死 3:1 的关键）。
-
-    - 面积占比 ∈ [min_area_ratio, max_area_ratio]：硬门槛（极端过小/过大必非车牌）
-    - 宽高比 ∈ [aspect_lo, aspect_hi]：软评分，出界按距离扣分、不一票否决
-    - 蓝色像素占比 / Sobel 边缘密度：加权项（边缘通道候选靠蓝色占比复活，
-      颜色通道候选靠边缘密度佐证）
-    加权总分降序。每候选 parts 留各评分项明细，供 GUI 与答辩讲解。
-    """
+    """评分器（§4.2，不写死 3:1 的关键）：旋转四角内计算蓝色/白字/边缘/比例/面积得分。"""
     img_area = float(clahe.shape[0] * clahe.shape[1])
     hsv = cv2.cvtColor(clahe, cv2.COLOR_BGR2HSV)
+    white_mask = cv2.inRange(hsv, (0, 0, 110), (180, 120, 255))
+    w_char = getattr(cfg, "w_char", 0.10)
     scored: list = []
     for c in cands:
         x, y, w, h = c.box
         if w <= 0 or h <= 0:
             continue
-        ar = w * h / img_area
-        if ar < cfg.min_area_ratio or ar > cfg.max_area_ratio:
-            continue                                  # 面积硬门槛（§4.2 区间）
-
-        aspect = w / float(h)          # AABB 宽高比（倾斜时被压扁，仅留作明细）
-        # 真实宽高比：取轮廓 minAreaRect 的长/短边——倾斜车牌的 AABB 比例
-        # 会系统性缩小（20° 时 3.14→1.64），按它评分会冤枉倾斜车牌
         if c.contour is not None:
-            (_, _), (rw, rh), _ = cv2.minAreaRect(c.contour)
-            aspect_true = max(rw, rh) / max(min(rw, rh), 1e-6)
+            rect = cv2.minAreaRect(c.contour)
+            (_, _), (rw, rh), _ = rect
+            if min(rw, rh) <= 3:
+                continue
+            pts = cv2.boxPoints(rect)
+            edges = [pts[(i + 1) % 4] - pts[i] for i in range(4)]
+            longest = max(edges, key=lambda e: float(np.linalg.norm(e)))
+            ang = abs(float(np.degrees(np.arctan2(longest[1], longest[0]))))
+            if ang > 90:
+                ang = 180 - ang
+            if ang > 50:                         # 排除近竖直立柱/边框误检
+                continue
+            aspect_true = max(rw, rh) / min(rw, rh)
+            ar_rot = (rw * rh) / img_area
         else:
-            aspect_true = aspect
+            aspect_true = w / float(h)
+            ar_rot = (w * h) / img_area
+
+        if ar_rot < cfg.min_area_ratio or ar_rot > cfg.max_area_ratio:
+            continue                             # 面积硬门槛（§4.2 区间）
+        if aspect_true < 1.6 or aspect_true > 6.0:
+            continue
+
         if cfg.aspect_lo <= aspect_true <= cfg.aspect_hi:
-            s_aspect = 1.0
+            s_aspect = 1.0 - 0.20 * abs(aspect_true - 3.14) / 1.5
         else:
             dist = min(abs(aspect_true - cfg.aspect_lo), abs(aspect_true - cfg.aspect_hi))
-            s_aspect = max(0.0, 1.0 - dist / 1.5)     # 出界渐降，不一票否决
+            s_aspect = max(0.0, 0.80 - dist / 1.5)  # 出界渐降，不一票否决
 
-        s_area = (1.0 if 0.002 <= ar <= 0.05
-                  else 0.5 if ar <= 0.10 else 0.3)
+        if 0.004 <= ar_rot <= 0.06:
+            s_area = 1.0
+        elif 0.002 <= ar_rot < 0.004:
+            s_area = 0.7
+        elif ar_rot < 0.002:
+            s_area = 0.4
+        else:
+            s_area = 0.5
 
         x1, y1, x2, y2 = (max(0, x), max(0, y),
                           min(clahe.shape[1], x + w), min(clahe.shape[0], y + h))
-        roi_mask = color_mask[y1:y2, x1:x2]
-        blue_ratio = (float(np.count_nonzero(roi_mask)) / (w * h)) if roi_mask.size else 0.0
+        if x2 <= x1 or y2 <= y1:
+            continue
+        if c.quad:
+            q_pts = np.array(c.quad, dtype=np.int32)
+            qmask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
+            cv2.fillPoly(qmask, [q_pts - np.array([x1, y1])], 255)
+        else:
+            qmask = np.full((y2 - y1, x2 - x1), 255, dtype=np.uint8)
+        qarea = max(float(np.count_nonzero(qmask)), 1.0)
+        blue_ratio = float(np.count_nonzero(color_mask[y1:y2, x1:x2] & qmask)) / qarea
+        white_ratio = float(np.count_nonzero(white_mask[y1:y2, x1:x2] & qmask)) / qarea
         roi_mag = sobel_mag[y1:y2, x1:x2]
-        edge_density = float(roi_mag.mean()) / 255.0 if roi_mag.size else 0.0
+        edge_density = min(1.0, float(roi_mag[qmask > 0].mean()) / 120.0) if np.any(qmask > 0) else 0.0
+        s_char = min(1.0, white_ratio / 0.12) * 0.5 + 0.5 * min(1.0, edge_density / 0.4)
 
         total = (cfg.w_color * blue_ratio + cfg.w_edge * edge_density
-                 + cfg.w_aspect * s_aspect + cfg.w_area * s_area)
+                 + cfg.w_aspect * s_aspect + cfg.w_area * s_area + w_char * s_char)
         c.score = round(total, 4)
         c.parts = {
-            "area_ratio": round(ar, 5), "aspect_aabb": round(aspect, 2),
+            "area_ratio": round(ar_rot, 5), "aspect_aabb": round(w / float(h), 2),
             "aspect_true": round(aspect_true, 2),
             "s_aspect": round(s_aspect, 3), "s_area": round(s_area, 3),
-            "blue_ratio": round(blue_ratio, 3), "edge_density": round(edge_density, 3),
+            "blue_ratio": round(blue_ratio, 3), "white_ratio": round(white_ratio, 3),
+            "edge_density": round(edge_density, 3), "s_char": round(s_char, 3),
             "weights": {"color": cfg.w_color, "edge": cfg.w_edge,
-                        "aspect": cfg.w_aspect, "area": cfg.w_area},
+                        "aspect": cfg.w_aspect, "area": cfg.w_area, "char": w_char},
         }
         scored.append(c)
 
     scored.sort(key=lambda c: c.score, reverse=True)
-    return scored
+    return _suppress_duplicates(scored)
 
 
 def locate(clahe: np.ndarray, gray: np.ndarray, cfg,
@@ -200,8 +226,8 @@ def locate(clahe: np.ndarray, gray: np.ndarray, cfg,
 
     masks_out 传入 dict 时回填 {"color_mask", "edge_mask"} 供 GUI 展示中间图。
     """
-    # 边缘通道预计算 Sobel 幅值图（评分器与通道共用，避免重复算）
-    sobel_mag = cv2.convertScaleAbs(np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)))
+    sobel_x = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
+    sobel_mag = cv2.convertScaleAbs(sobel_x)
 
     cands: list = []
     color_boxes, color_mask, color_cnts = _color_channel(clahe, cfg)
@@ -222,5 +248,4 @@ def locate(clahe: np.ndarray, gray: np.ndarray, cfg,
     if not cands:
         return []
 
-    cands = _merge(cands, prefer_color=getattr(cfg, "dedup_prefer_color", False))
     return score_candidates(cands, clahe, gray, cfg, color_mask, sobel_mag)
