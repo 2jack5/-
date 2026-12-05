@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import os
@@ -128,9 +129,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("请先导入图像")
             return
         self._generation += 1
-        self._worker = PipelineWorker(self._generation, self.img, self.cfg, stage, self)
+        self._worker = PipelineWorker(self._generation, self.img, copy.copy(self.cfg), stage, self)
         self._worker.finished_with_result.connect(self._on_result)
         self._worker.finished.connect(self._worker.deleteLater)
+        self._worker.start()
         self.statusBar().showMessage("运行中…")
 
     def _on_result(self, generation: int, result: PlateResult):

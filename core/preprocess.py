@@ -35,11 +35,12 @@ def preprocess(img_bgr: np.ndarray, cfg) -> PreprocessOut:
 
     color = img_bgr.copy()
 
-    # 1) 缩放到统一最大边长（保留坐标换算系数）
+    # 1) 缩放到统一最大边长（保留坐标换算系数：原图坐标 = 缩放坐标 / scale）
     h, w = color.shape[:2]
-    scale = max(h, w) / float(cfg.max_side)
-    if scale > 1.0:
-        small = cv2.resize(color, (int(w / scale), int(h / scale)), interpolation=cv2.INTER_AREA)
+    max_dim = max(h, w)
+    if max_dim > cfg.max_side:
+        scale = float(cfg.max_side) / max_dim
+        small = cv2.resize(color, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
     else:
         scale = 1.0
         small = color

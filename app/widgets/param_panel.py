@@ -7,10 +7,12 @@
 """
 from __future__ import annotations
 
+from dataclasses import fields
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QHBoxLayout,
-                               QLabel, QPushButton, QSlider, QSpinBox,
-                               QVBoxLayout, QWidget)
+                               QLabel, QMessageBox, QPushButton, QSlider,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 
 class ParamPanel(QWidget):
@@ -72,12 +74,22 @@ class ParamPanel(QWidget):
     def _save_group(self):
         path, _ = QFileDialog.getSaveFileName(self, "保存参数组", "param_group.json", "JSON (*.json)")
         if path:
-            self.cfg.save_group(path)
+            try:
+                self.cfg.save_group(path)
+            except Exception as e:
+                QMessageBox.warning(self, "保存失败", f"无法保存参数组: {e}")
 
     def _load_group(self):
         path, _ = QFileDialog.getOpenFileName(self, "加载参数组", "", "JSON (*.json)")
         if path:
-            self.cfg = type(self.cfg).load_group(path)
+            try:
+                loaded = type(self.cfg).load_group(path)
+            except Exception as e:
+                QMessageBox.warning(self, "加载失败", f"无法加载参数组: {e}")
+                return
+            # 原地同步所有字段，保证与 MainWindow.cfg 共享同一实例
+            for f in fields(self.cfg):
+                setattr(self.cfg, f.name, getattr(loaded, f.name))
             for name, box in self._editors.items():
                 box.blockSignals(True)
                 box.setValue(getattr(self.cfg, name))

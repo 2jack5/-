@@ -71,6 +71,28 @@ def test_polygon_iou():
     check("IoU-对称性", abs(polygon_iou(unit, shifted) - polygon_iou(shifted, unit)) < 1e-9)
 
 
+def test_large_image_scale():
+    """大图缩放坐标还原单测（§4.6 坐标红线：> max_side 时必须正确换算回原图坐标系）。"""
+    from core.preprocess import preprocess
+    from eval.metrics import polygon_iou, box_to_quad
+
+    cfg = PlateConfig()  # max_side=1280
+    img = np.zeros((1920, 2560, 3), dtype=np.uint8)
+    # 构造一块 600×200（3:1）的蓝底白条车牌区域在 (800, 800)
+    gx, gy, gw, gh = 800, 800, 600, 200
+    img[gy:gy + gh, gx:gx + gw] = (200, 90, 20)
+    for k in range(7):
+        sx = gx + 40 + k * 76
+        img[gy + 35:gy + 165, sx:sx + 36] = (240, 240, 240)
+
+    pp = preprocess(img, cfg)
+    check("大图-scale=0.5", abs(pp.scale - 0.5) < 1e-6)
+    r = run_pipeline(img, cfg, stage="locate")
+    gt_quad = box_to_quad((gx, gy, gw, gh))
+    iou = polygon_iou(r.plate_quad, gt_quad) if r.plate_quad else 0.0
+    check(f"大图-原图坐标还原(IoU={iou:.3f}>0.7)", r.status == "ok" and iou > 0.7)
+
+
 def main():
     cfg = PlateConfig()
     tmp = os.path.join(os.path.dirname(__file__), "_smoke_tmp")
@@ -88,6 +110,8 @@ def main():
     ok = ok and r.status == "invalid_file"
     print("--- 多边形 IoU 单元测试 ---")
     test_polygon_iou()
+    print("--- 大图缩放坐标换算单测 ---")
+    test_large_image_scale()
     ok = ok and not _failed
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
