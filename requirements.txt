@@ -1,8 +1,13 @@
-opencv-python
-numpy
-PySide6
-scikit-learn
-matplotlib
-hyperlpr3          # 基线（仅对比用，§4.5）
-shapely            # 多边形 IoU 备选（eval/metrics.py 已自实现，可不装）
-torch              # CPU 版即可，省份位 CNN 必装（§4.5）
+# Python 版本：3.11 / 3.12（勿用 3.13/3.14，部分依赖无预编译轮子）
+# 版本号为开发环境实测锁定（Python 3.11.9），跨平台直接装即可复现
+opencv-python==5.1.0.95
+numpy==2.4.6
+PySide6==6.12.1
+scikit-learn==1.9.1
+joblib==1.6.0       # 加载 models/*.joblib 权重必需（随 sklearn 附带，显式声明防缺）
+matplotlib==3.11.2
+
+# ---- 可选依赖：当前代码不装也能完整运行 ----
+# hyperlpr3          # §4.5 基线对比（core/baseline_hyperlpr.py），仅对比实验时装
+# shapely            # 多边形 IoU 备选（eval/metrics.py 已自实现）
+# torch              # CPU 版即可，省份位 CNN 升级时再装（§4.5）

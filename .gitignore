@@ -4,11 +4,14 @@ __pycache__/
 .venv/
 .idea/
 logs/
-data/
+# data/ 约 673MB 不入库，获取方式见 README「快速开始」；仅留目录占位
+data/*
 !data/.gitkeep
 records/
-models/
 figures/
-results/
 benchmark_result.csv
+
+# models/（684K）与 results/（1.2M）入库，保证克隆后识别器直接可用
+# 注意：不能用 models/ / results/ 整目录屏蔽再取反——父目录被排除后取反不生效
+results/debug/
 tools/_smoke_tmp/

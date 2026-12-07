@@ -7,11 +7,56 @@
 
 ## 快速开始
 
+**Python 版本：3.11 或 3.12**（勿用 3.13/3.14，部分依赖无预编译轮子）。
+
 ```bash
-pip install -r requirements.txt
-python main.py            # GUI
-python tools/smoke_test.py  # 异常输入自测（四类，全过输出 PASS）
+# 1. 在"含 main.py 的这一层目录"里建虚拟环境（Windows 用 .venv\Scripts\）
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt      # Windows: .venv\Scripts\pip install ...
+
+# 2. 跑起来
+.venv/bin/python main.py                        # GUI（Windows: .venv\Scripts\python ...）
+.venv/bin/python tools/smoke_test.py            # 异常输入自测（四类，全过输出 PASS）
 ```
+
+**PyCharm**：以本目录（含 `main.py`）为项目根打开；`Settings → Project → Python Interpreter → Add Local Interpreter → Existing`，指向 `.venv/bin/python`（Windows 为 `.venv\Scripts\python.exe`）。代码用 `from config import ...` 顶层绝对导入，打开上级目录会全盘 `ImportError`。
+
+**数据获取**：`models/`（训练好的识别器权重）与 `results/`（评测结果）已随仓库走，克隆即可用；`data/`（673MB，5 万余张图）不入库，统一从 **GitHub Release 附件**下载：
+
+```bash
+# 浏览器下载 https://github.com/2jack5/-/releases 展开 Assets 里的 data.zip，或：
+curl -L -o data.zip https://github.com/2jack5/-/releases/download/v1.0/data.zip
+unzip data.zip    # 解出 data/ 到项目根目录（与 main.py 平级）
+```
+
+数据来源与目录结构明细见 `docs/数据说明.md`。
+
+### Windows 从零完整流程（新机器照抄即可）
+
+```bat
+:: 0. 装 Python 3.12（官网 python.org，安装时勾选 Add to PATH；勿用 3.13/3.14）
+::    Python 官方安装包自带 curl 与 tar，无需额外安装
+
+:: 1. 克隆（拿到代码 + models/ 权重 + results/ 评测结果）
+git clone https://github.com/2jack5/-.git
+cd -
+
+:: 2. 下载数据集（Release 附件 533MB，解出 data/ 到项目根，与 main.py 平级）
+curl -L -o data.zip https://github.com/2jack5/-/releases/download/v1.0/data.zip
+tar -xf data.zip
+
+:: 3. 建虚拟环境并装依赖（在含 main.py 的这一层执行）
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+
+:: 4. 验证：异常输入自测（四类，全过输出 PASS）
+.venv\Scripts\python tools\smoke_test.py
+
+:: 5. 启动 GUI
+.venv\Scripts\python main.py
+```
+
+**PyCharm 接线**（第 3 步之后）：`File → Open` 打开含 `main.py` 的目录为项目根（**不要打开上级目录**，否则 `from config import ...` 全盘 `ImportError`）；`Settings → Project → Python Interpreter → Add Local Interpreter → Existing`，选 `.venv\Scripts\python.exe`。解释器指向失效（报 `ModuleNotFoundError`）多半是残留了旧项目的 venv 路径，重新指一次即可。
 
 ## 目录 ↔ 设计文档对照
 
